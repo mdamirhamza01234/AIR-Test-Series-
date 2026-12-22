@@ -1,5 +1,5 @@
 /* Injected into every mock test at build time.
-   build_manifest.py also patches each test's own submit function so that it calls
+   build_manifest.py also patches each test's own finish function so that it calls
    window.__vpCapture(...) with the questions, the user's answers and the time left.
    This file saves that result into the app's storage, adds a "Home" button on the
    result screen and protects against leaving a running test with the back button. */
@@ -14,16 +14,28 @@
   // remember that the test was started (click on a "Start" button)
   document.addEventListener('click', function (e) {
     var el = e.target && e.target.closest ? e.target.closest('button') : null;
-    if (el && /start/i.test((el.id || '') + ' ' + (el.textContent || ''))) started = true;
+    if (el && /start|resume/i.test((el.id || '') + ' ' + (el.textContent || ''))) started = true;
   }, true);
 
   // called from the patched submit function of each test
   window.__vpCapture = function (qs, chosen, timeLeft, total) {
-    if (saved) return;
     saved = true;
     try { record(qs, chosen, timeLeft, total); }
     catch (e) { try { console.log('vpair record failed', e); } catch (_) {} }
-    try { addHomeButton(); } catch (e) {}
+  };
+
+  window.__vpHome = function () {
+    saved = true;
+    // the page may still be loading when a finished attempt is restored
+    if (document.body) addHomeButton();
+    else document.addEventListener('DOMContentLoaded', addHomeButton);
+  };
+
+  window.__vpReset = function () {
+    saved = false;
+    started = true;
+    var b = document.getElementById('vp-home');
+    if (b) b.remove();
   };
 
   function record(qs, chosen, timeLeft, total) {

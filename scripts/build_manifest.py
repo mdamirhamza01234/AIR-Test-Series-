@@ -51,76 +51,30 @@ def classify(name):
     return n, kind, ".html" if kind == "mock" else ".pdf"
 
 
-# Every mock test was built from a slightly different template, so each one gets a small
-# patch at the start of its own submit function. The patch hands the questions, the user's
-# answers and the time left to window.__vpCapture (see record_hook.js).
-TEMPLATES = [
-    {
-        "name": "Test 01/02 style (QUESTIONS + responses)",
-        "must": [r"const QUESTIONS = window\.__QDATA__", r"const responses = \{\}"],
-        "anchor": r"function submitTest\s*\(\s*\)\s*\{",
-        "js": "__vpCapture(QUESTIONS, function(i){return responses[QUESTIONS[i].id];}, timeLeft, TOTAL_TIME_SECONDS);",
-    },
-    {
-        "name": "Test 03 style (DATA + answers[])",
-        "must": [r"const DATA = JSON\.parse\(document\.getElementById\('dataScript'\)"],
-        "anchor": r"function submitTest\s*\(\s*\)\s*\{",
-        "js": "__vpCapture(DATA.map(function(d){return {id:d.n,subject:d.subject,answer:d.correct};}), function(i){return answers[i+1];}, timeLeft, 180*60);",
-    },
-    {
-        "name": "Test 04 style (selected{})",
-        "must": [r"const selected = \{\};\s*// qid"],
-        "anchor": r"function submitTest\s*\(\s*\)\s*\{",
-        "js": "__vpCapture(QDATA, function(i){return selected[QDATA[i].id];}, timeLeft, TOTAL_SECONDS);",
-    },
-    {
-        "name": "Test 05 style (responses{} + doSubmit)",
-        "must": [r"let responses = \{\};\s*// qid", r"function doSubmit"],
-        "anchor": r"function doSubmit\s*\(\s*\)\s*\{",
-        "js": "__vpCapture(QDATA, function(i){return responses[QDATA[i].id];}, timeLeft, TOTAL_SECONDS);",
-    },
-    {
-        "name": "Test 06 style (state.answers)",
-        "must": [r"answers:\s*\{\},\s*// id", r"function submitTest\s*\(\s*auto\s*\)"],
-        "anchor": r"function submitTest\s*\(\s*auto\s*\)\s*\{",
-        "js": "__vpCapture(QDATA, function(i){return state.answers[QDATA[i].id];}, state.remaining, DURATION_SEC);",
-    },
-    {
-        "name": "Test 07 style (state[i].selected)",
-        "must": [r"const state = QDATA\.map\(\(\)=>\(\{status:'notvisited', selected:null\}\)\)"],
-        "anchor": r"function submitTest\s*\(\s*\)\s*\{",
-        "js": "__vpCapture(QDATA, function(i){return state[i].selected;}, timeLeft, TOTAL_TIME);",
-    },
-    {
-        "name": "Test 08 style (DATA.answers + userAns[])",
-        "must": [r"app-data-holder", r"function showResults"],
-        "anchor": r"function showResults\s*\(\s*\)\s*\{",
-        "js": "__vpCapture(DATA.answers.map(function(a,i){var r=subjectRanges.filter(function(x){return i>=x.start&&i<x.end;})[0];return {id:i+1,subject:r?r.name:'',answer:a};}), function(i){return userAns[i];}, timeLeft, 180*60);",
-    },
-    {
-        "name": "Test 09 style (state[i].answer)",
-        "must": [r"const state = QDATA\.map\(\(\)=>\(\{answer:null"],
-        "anchor": r"function doSubmit\s*\(\s*\)\s*\{",
-        "js": "__vpCapture(QDATA.map(function(q){return {id:q.id,subject:q.subject,answer:q.answer,alt:q.altAnswer};}), function(i){return state[i].answer;}, timeLeft, TOTAL_TIME);",
-    },
-    {
-        "name": "Test 10 style (state.selected{})",
-        "must": [r"selected:\s*\{\},\s*// qid -> option number"],
-        "anchor": r"function submitTest\s*\(\s*\)\s*\{",
-        "js": "__vpCapture(QDATA, function(i){return state.selected[QDATA[i].id];}, state.timeLeft, DURATION_SEC);",
-    },
+# All mock tests use the same template. A small patch is added at the start of three of its
+# functions so that record_hook.js can save the result (see record_hook.js).
+MUST = [r"app-data-holder", r"const userAns = ", r"const subjectRanges = ", r"const qTime\b|\bqTime\s*="]
+PATCHES = [
+    # real submit / time over only (reopening a finished test does not come through here)
+    (r"function finishTest\s*\(\s*\)\s*\{",
+     "if(!done) __vpCapture(DATA.answers.map(function(a,i){var r=subjectRanges.filter(function(x){return i>=x.start&&i<x.end;})[0];"
+     "return {id:i+1,subject:r?r.name:'',answer:a};}), function(i){return userAns[i];}, 0, qTime.reduce(function(a,b){return a+b;},0));"),
+    (r"function showResults\s*\(\s*\)\s*\{", "__vpHome();"),
+    (r"function doRestart\s*\(\s*\)\s*\{", "__vpReset();"),
 ]
 
 
 def patch_submit(html):
-    """Return (patched_html, template_name or None)."""
-    for t in TEMPLATES:
-        if all(re.search(p, html) for p in t["must"]):
-            m = re.search(t["anchor"], html)
-            if not m:
-                return html, None
-            return html[: m.end()] + "\n" + t["js"] + "\n" + html[m.end():], t["name"]
-    return html, None
+    """Return (patched_html, True) or (html, False) if the layout is not recognised."""
+    if not all(re.search(p, html) for p in MUST):
+        return html, False
+    out = html
+    for anchor, js in PATCHES:
+        m = re.search(anchor, out)
+        if not m:
+            return html, False
+        out = out[: m.end()] + "\n" + js + "\n" + out[m.end():]
+    return out, True
 
 
 def copy_mock(src, dst):
@@ -129,15 +83,15 @@ def copy_mock(src, dst):
         hook = f.read()
     with open(src, "r", encoding="utf-8", errors="surrogateescape", newline="") as f:
         html = f.read()
-    name = None
-    if 'id="vpair-hook"' not in html:
-        html, name = patch_submit(html)
-        tag = '<script id="vpair-hook">\n' + hook + "\n</script>\n"
-        i = html.lower().rfind("</body>")
-        html = html[:i] + tag + html[i:] if i != -1 else html + "\n" + tag
+    html, ok = patch_submit(html)
+    if ok:
+        tag = '\n<script id="vpair-hook">\n' + hook + "\n</script>\n"
+        m = re.search(r"<head[^>]*>", html, re.I)
+        i = m.end() if m else 0
+        html = html[:i] + tag + html[i:]
     with open(dst, "w", encoding="utf-8", errors="surrogateescape", newline="") as f:
         f.write(html)
-    return name
+    return ok
 
 
 def main():
@@ -168,8 +122,7 @@ def main():
         found[(n, kind)] = name
         dest = os.path.join(OUT, "%s%02d%s" % (PREFIX[kind], n, ext))
         if kind == "mock":
-            tname = copy_mock(path, dest)
-            patched[(n, kind)] = tname
+            patched[(n, kind)] = copy_mock(path, dest)
         else:
             shutil.copyfile(path, dest)
 
@@ -182,9 +135,9 @@ def main():
     with open(os.path.join(OUT, "manifest.json"), "w", encoding="utf-8") as f:
         json.dump(manifest, f, indent=2)
 
-    for (n, kind), tname in sorted(patched.items()):
-        if tname:
-            print("record hook ok  set %02d  (%s)" % (n, tname))
+    for (n, kind), ok in sorted(patched.items()):
+        if ok:
+            print("record hook ok  set %02d" % n)
         else:
             print("WARNING: set %02d mock test is a new layout, its result will NOT be saved in Test Records" % n)
 
